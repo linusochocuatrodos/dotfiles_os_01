@@ -1,0 +1,6 @@
+1. Cofre gobling: Para no tener que ir varias veces desde la base a santuario.
+2. Glider: Tiene que ser el primer item que se puedas desbloquear con la primera tuberia.
+3. Grizzly corrupto: Su probabilidad es demasiado baja, tube que entrar a mas de 10 portales para que me saliera 1. Se podria invocar con dos corazones morados y luego buscarlo.
+4. Chef stove: Tiene que haber una opcion para seleccionar que ingrediente quieres que se usen y cuales no. 
+5. La posion grande se tiene que poder poner en la mano izquierda.
+6. Hay un

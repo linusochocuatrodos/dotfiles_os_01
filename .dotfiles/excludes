@@ -1,0 +1,28 @@
+# Patrones de exclusión para rsync (sintaxis estándar --exclude-from).
+# Se aplican relativos a cada directorio registrado.
+
+# Repositorios Git anidados (evita submódulos rotos en el repo de dotfiles)
+.git/
+.git
+
+# Cachés y archivos temporales comunes de aplicaciones
+Cache/
+CachedData/
+Code Cache/
+GPUCache/
+ShaderCache/
+DawnCache/
+GrShaderCache/
+Crash Reports/
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# Locks y sockets de escritorio/navegadores
+SingletonLock
+SingletonCookie
+SingletonSocket
+*.sock
+*.pid

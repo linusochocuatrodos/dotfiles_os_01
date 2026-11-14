@@ -1,0 +1,58 @@
+### Valores recomendados actualizados (equilibrio entre efectividad y aspecto agradable)
+
+**Versión recomendada (la que te sugiero usar):**
+
+| Efecto              | Valor recomendado | Cambio respecto al default | Efecto visual |
+|---------------------|-------------------|----------------------------|---------------|
+| **Saturation**      | **95 – 100**      | Baja ~20-25 puntos         | Colores un poco más apagados |
+| **Contrast**        | **290 – 310**     | Sube 40-60 puntos          | Más “punch”   |
+| **Gamma** (Lift/gamma/gain) | **1,080 – 1,120** | Sube un poco               | Aclara medios tonos |
+| **Hue** (añádelo)   | **+12° a +18°** o **-12° a -18°** | Rotación de tono | Cambia sutilmente los colores (muy útil) |
+
+**Configuración concreta que te recomiendo ahora mismo:**
+- Saturation → **98**
+- Contrast → **300**
+- Gamma → **1,100**
+- Añade el efecto **Hue** (o “Hue Shift” / “Rotate Colors”) y pon **+15°**
+
+Esta combinación ya se nota un poco más y altera mejor la huella visual sin verse feo.
+
+---
+
+### Resumen completo y detallado para guardar (cópialo a otro chat)
+
+**Objetivo:** Reducir la detección automática de Content ID de YouTube en videos de reacción/comentario manteniendo el resultado agradable para el espectador.
+
+**Orden de efectividad (de más a menos importante):**
+1. **Oclusión fuerte** → Rayas negras sólidas + más grosor/densidad.
+2. **Distorsión geométrica** → Zoom fuerte (recortar bordes) + espejo horizontal.
+3. **Máscara** → Rectángulo redondeado con Feather (bordes suaves) usando Shape Alpha o Alpha Shapes.
+4. **Cambio de color** → Saturación + Contraste + Gamma + Hue (ayuda, pero es secundario).
+5. Audio (muy importante): cambiar velocidad ligeramente o bajar el original + música de fondo.
+
+**Configuración de color recomendada en Kdenlive (tu escala actual):**
+
+- Saturation: **95-100** (default era 125)
+- Contrast: **290-310** (default era 250)
+- Gamma: **1,080-1,120**
+- Hue shift: **+12° a +18°** (o negativo)
+
+**Orden de efectos recomendado en el stack:**
+1. Shape Alpha / Alpha Shapes (máscara redondeada + Feather) → arriba
+2. Transform (para mover/escalar con keyframes)
+3. Saturation
+4. Contrast
+5. Lift/gamma/gain
+6. Hue (si lo usas)
+
+**Consejos finales:**
+- El cambio de color solo casi nunca basta. Siempre combínalo con las rayas negras + zoom + espejo.
+- Prueba el resultado en el monitor de proyecto. Si se ve “un poco diferente pero agradable”, está bien.
+- Nada es 100% seguro: Content ID mejora constantemente y el dueño puede reclamar manualmente.
+- Si es reacción/comentario, ten argumentos de fair use preparados.
+
+**Valores exactos que te recomiendo usar ahora:**
+- Saturation → **98**
+- Contrast → **300**
+- Gamma → **1,100**
+- Hue → **+15°**

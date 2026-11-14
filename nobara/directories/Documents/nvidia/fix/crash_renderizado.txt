@@ -1,0 +1,56 @@
+Aquí tienes todo el proceso en texto plano, paso a paso:
+
+--------------------------------------------------
+PASO A PASO - Arreglar problemas de Power Management de NVIDIA
+--------------------------------------------------
+
+1. Abre una terminal.
+
+2. Crea el archivo de configuración:
+
+sudo nano /etc/modprobe.d/nvidia-power.conf
+
+3. Pega exactamente estas dos líneas dentro del archivo:
+
+options nvidia NVreg_DynamicPowerManagement=0x00
+options nvidia NVreg_EnableGpuFirmware=0
+
+4. Guarda el archivo:
+   - Presiona Ctrl + O
+   - Presiona Enter
+   - Presiona Ctrl + X
+
+5. Regenera el initramfs:
+
+sudo dracut -f
+
+6. Reinicia la PC:
+
+sudo reboot
+
+--------------------------------------------------
+Verificación (después de reiniciar)
+--------------------------------------------------
+
+Ejecuta este comando:
+
+cat /proc/driver/nvidia/params | grep -E 'DynamicPowerManagement|EnableGpuFirmware'
+
+Deberías ver algo parecido a esto:
+
+DynamicPowerManagement: 0
+EnableGpuFirmware: 0
+
+Si aparece "0" en ambos, el cambio se aplicó correctamente.
+
+--------------------------------------------------
+Cómo revertir los cambios (si lo necesitas)
+--------------------------------------------------
+
+sudo rm /etc/modprobe.d/nvidia-power.conf
+sudo dracut -f
+sudo reboot
+
+--------------------------------------------------
+
+Con eso queda todo aplicado.

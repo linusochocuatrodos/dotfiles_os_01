@@ -1,0 +1,114 @@
+Guarda esta guía paso a paso. Está redactada con los nombres exactos en inglés
+que usa tu interfaz de Kdenlive para que puedas consultarla en cualquier
+momento.
+
+📋 GUÍA MAESTRA: CONFIGURACIÓN ANTI-COPYRIGHT EN KDENLIVE
+
+PARTE 1: Configurar el Audio (Demucs + Pitch Shift)
+
+Paso 1.1: Reemplazar el audio original
+
+1.  Abre tu carpeta separated/htdemucs/ donde Demucs guardó los archivos.
+2.  Arrastra vocals.wav al panel Project Bin de Kdenlive.
+3.  En la línea de tiempo:
+      - En la pista A1, borra el audio viejo o haz clic en el icono del altavoz
+        🔊 de esa pista para silenciarlo.
+      - Coloca vocals.wav en la pista A1 comenzando exactamente en el segundo
+        00:00:00:00 para que quede perfectamente sincronizado con el video.
+      - El archivo no_vocals.wav no lo agregues a la línea de tiempo (elimina la
+        banda sonora original).
+
+Paso 1.2: Aplicar el Rubberband Pitch Scale a la pista entera
+
+1.  En la parte superior izquierda, entra a la pestaña Effects.
+2.  En la barra de búsqueda escribe: Rubberband.
+3.  Haz clic sobre Rubberband Pitch Scale y arrástralo sobre el cuadro verde que
+    dice A1 (a la izquierda de la línea de tiempo).
+4.  En el panel de la derecha (Effect/Composition Stack), configura los
+    parámetros:
+      - Pitch Scale: Cámbialo de 1,000 a 1,035 (o 1,040).
+      - Stretch: Déjalo desmarcado.
+      - Latency: Déjalo en 0 ms.
+
+PARTE 2: Configurar la Velocidad (103% o 104%)
+
+Acelerar el metraje rompe la sincronización temporal con la base de datos de
+YouTube.
+
+1.  Selecciona el clip en la línea de tiempo.
+2.  Haz clic derecho sobre él y elige Change Speed... (Cambiar velocidad).
+3.  En la ventana emergente:
+      - En el campo Speed, escribe 103% o 104%.
+      - Marca la casilla Pitch compensation para evitar que la aceleración
+        distorsione aún más el tono de forma involuntaria.
+4.  Presiona OK. (Nota: Si el audio y el video están separados, aplica el mismo
+    porcentaje a ambos clips para que se mantengan alineados).
+
+PARTE 3: Configurar el Video (Espejo + Recorte redondeado + Posición)
+
+Para el clip de la película, el orden de la pila de efectos en el panel derecho
+es fundamental. Aplícalos en este orden:
+
+Orden en la lista de efectos:
+1. Flip Horizontally
+2. Crop by Padding
+3. Transform
+
+Efecto 1: Efecto Espejo (Flip Horizontally)
+
+1.  Ve a la pestaña Effects y escribe: Flip Horizontally.
+2.  Arrástralo sobre el clip de video de la película.
+3.  No requiere configuración; invertirá la imagen horizontalmente de forma
+    automática.
+
+Efecto 2: Bordes redondeados (Crop by Padding)
+
+1.  En la pestaña Effects escribe: Crop by Padding.
+2.  Arrástralo sobre el clip de video (quedará debajo de Flip Horizontally).
+3.  En el panel derecho (Effect Stack), ajusta:
+      - Radius (Radio): Sube el valor entre 20 y 50 para redondear las 4
+        esquinas a tu gusto.
+      - Padding Color: Haz clic en el color y asegúrate de que el canal Alpha
+        (transparencia) esté en 0 (totalmente transparente).
+      - Circle: Déjalo desmarcado.
+      - (Opcional): Ajusta Size W y Size H si necesitas recortar los extremos
+        del video antes de redondear.
+
+Efecto 3: Tamaño y Posición en pantalla (Transform)
+
+1.  En la pestaña Effects escribe: Transform.
+2.  Arrástralo sobre el clip de video (debe quedar al final de la lista de
+    efectos).
+3.  En el panel derecho:
+      - Reduce el valor de Scale (por ejemplo entre 50% y 65%) para que la
+        película se convierta en una ventana pequeña (Picture-in-Picture).
+      - En el monitor del proyecto, arrastra el recuadro rojo hacia una esquina
+        o ajusta Position X y Position Y para ubicar la película donde no tape
+        la cámara del streamer.
+
+PARTE 4: El Fondo y la Línea de Tiempo
+
+Para que el montaje final se vea profesional y completo:
+
+  - Pista V1 (Fondo): Coloca tu imagen de la ciudad bokeh o textura oscura y
+    estírala a lo largo de todo el video.
+  - Pista V2: Coloca el video de la película (con los efectos de la Parte 3).
+  - Pista V3: Coloca la cámara del streamer (con su recorte correspondiente).
+  - Pista A1: Audio limpio vocals.wav (con el Pitch Scale aplicado).
+  - Pista A2 (Opcional): Una pista de música instrumental libre de copyright
+    (estilo Lo-Fi de la biblioteca de YouTube) a volumen muy bajo (-24 dB) para
+    acompañar los momentos de silencio.
+
+PARTE 5: Renderizado Rápido con Aceleración GPU (NVIDIA)
+
+1.  En el menú superior ve a Project > Render (o presiona Ctrl + Enter).
+2.  Paso de seguridad: En la parte inferior izquierda, verifica la duración
+    (Rendered File Length). Si marca horas de más:
+      - Marca la opción Selected zone y delimita previamente en la línea de
+        tiempo el inicio con la tecla I y el final con la tecla O.
+3.  En la lista de ajustes predefinidos (Presets):
+      - Despliega la carpeta Hardware Accelerated (experimental).
+      - Selecciona NVENC H264 VBR.
+4.  En Output file, asegúrate de que la ruta y el nombre terminen en .mp4.
+5.  Haz clic en Render to File. Tu tarjeta gráfica NVIDIA codificará el video
+    completo a máxima velocidad.

@@ -1,0 +1,6 @@
+pitch scale: 1,040
+speed v&a: +4%
+opacidad filtro: 15%
+opacidad video: 85%
+only-vocal.
+sin aura de ki.
