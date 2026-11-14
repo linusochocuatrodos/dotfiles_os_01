@@ -95,3 +95,31 @@ En `sync`, `diff`, `restore` y `remove` también podés indicar rutas relativas 
 
 - En `git-manual` sobre HTTPS, GitHub exige pegar un **Personal Access Token (PAT)** cuando pide contraseña.
 - Evitá usar `--allow-sensitive` salvo falsos positivos reales: todo lo que subas a un repositorio público queda en el historial de Git.
+
+## Acceso rápido desde la terminal (`~/.bashrc`)
+
+Para ejecutar el gestor desde cualquier carpeta sin escribir la ruta completa, agregá esta función al final de `~/.bashrc` (o `~/.zshrc`):
+
+# Acceso directo a dotfiles-manager
+dotfiles() {
+    local mgr="$HOME/Git/{NOMBRE_DEL_DIRECTORIO}/Core/dotfiles-manager.sh"
+    if [[ ! -x "$mgr" ]]; then
+        printf 'No se encontró dotfiles-manager en: %s\n' "$mgr" >&2
+        return 1
+    fi
+    "$mgr" "$@"
+}
+
+(Alternativa mínima en una línea como alias: alias
+dotfiles='"$HOME/Git/linux/Core/dotfiles-manager.sh"')
+
+Luego recargá la configuración de la terminal:
+
+source ~/.bashrc
+
+Ejemplos de uso desde cualquier ubicación:
+
+dotfiles                  # Abre el menú interactivo
+dotfiles status           # Vista previa de cambios y estado de Git
+dotfiles sync             # Sincroniza cambios hacia el repositorio
+dotfiles add ~/.zshrc     # Registra un archivo en la distro activa

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# procesar_live.sh (Versión Definitiva)
-# -------------------------------------
-# Automatiza el procesado de live VODs (probado para Nobara/Fedora KDE + NVIDIA):
+# procesar_live.sh
+# ----------------
+# Automatiza el procesado de live VODs (probado en Linux/Fedora/Nobara KDE + NVIDIA):
 #   1) Extrae el audio del video (ffmpeg)
 #   2) Separa voz / música con Demucs (llamando a demuc_ffmpeg.sh)
 #   3) Ajusta volumen, pitch (rubberband), normalización opcional y mezcla
@@ -23,16 +23,15 @@
 set -uo pipefail
 export LC_NUMERIC=C
 
-OUTPUT_BASE_DIR="${OUTPUT_BASE_DIR:-$HOME}"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 SCRIPT_DIR="$(dirname "$SELF")"
 DEMUCS_SCRIPT="${DEMUCS_SCRIPT:-}"
 
 # ---------- Archivos y constantes ----------
 TEMP_NAME="_temp_procesamiento"
-CONFIG_FILE="${SCRIPT_DIR}/procesar_live_auto.conf"
-HISTORY_FILE="${SCRIPT_DIR}/historial_procesar_live.txt"
-PRESETS_DIR="${SCRIPT_DIR}/presets_procesar_live"
+CONFIG_FILE="${CONFIG_FILE:-${SCRIPT_DIR}/procesar_live_auto.conf}"
+HISTORY_FILE="${HISTORY_FILE:-${SCRIPT_DIR}/historial_procesar_live.txt}"
+PRESETS_DIR="${PRESETS_DIR:-${SCRIPT_DIR}/presets_procesar_live}"
 
 TEST_SECONDS=120          # duración del modo prueba
 GPU_REST_SECONDS=15       # pausa previa al render NVENC
@@ -122,6 +121,28 @@ ok()   { printf '%s✅ %s%s\n' "$C_GREEN" "$1" "$C_RESET"; }
 warn() { printf '%s⚠️  %s%s\n' "$C_YELLOW" "$1" "$C_RESET"; }
 err()  { printf '%s❌ %s%s\n' "$C_RED" "$1" "$C_RESET" >&2; }
 hr()   { printf '%s──────────────────────────────────────────────────────%s\n' "$C_DIM" "$C_RESET"; }
+
+portable_path() {
+    local p=$1
+    if [[ -n ${HOME:-} && $HOME != "/" ]]; then
+        if [[ $p == "$HOME" ]]; then
+            printf '$HOME'
+            return 0
+        elif [[ $p == "$HOME/"* ]]; then
+            printf '$HOME/%s' "${p#"$HOME/"}"
+            return 0
+        fi
+    fi
+    printf '%s' "$p"
+}
+
+redact_home_text() {
+    local s=$1
+    if [[ -n ${HOME:-} && $HOME != "/" ]]; then
+        s=${s//"$HOME"/\$HOME}
+    fi
+    printf '%s' "$s"
+}
 
 fmt_dur() {
     local t=${1%.*}; t=${t:-0}
@@ -295,19 +316,22 @@ add_problem() {
 
 write_log() {
     [[ ${#PROBLEMS[@]} -gt 0 && -n $OUT_DIR && -n $CODE ]] || return 0
+    local p
     LOG_FILE="$OUT_DIR/log_${CODE}.txt"
     {
         echo "Log de problemas - procesar_live.sh"
         echo "Fecha:          $(date '+%F %T')"
-        echo "Video original: $INPUT"
+        echo "Video original: $(portable_path "$INPUT")"
         echo "Código:         $CODE"
         echo "Parámetros:     vocal=$VOC_ON (${VOC_GAIN} dB, pitch ${PITCH_VOC_INT}) | no-vocal=$NOV_ON (${NOV_GAIN} dB, pitch ${PITCH_INT}) | velocidad=${SPEED_INT} | ${VIDEO_CODEC} ${NVENC_PRESET} CQ=${CQ} | AAC ${AUDIO_BR}"
         echo
         echo "Resumen:"
-        printf '  - %s\n' "${PROBLEMS[@]}"
+        for p in "${PROBLEMS[@]}"; do
+            printf '  - %s\n' "$(redact_home_text "$p")"
+        done
         echo
         echo "Detalles:"
-        printf '%s\n' "$LOG_DETAILS"
+        printf '%s\n' "$(redact_home_text "$LOG_DETAILS")"
     } > "$LOG_FILE" 2>/dev/null || LOG_FILE=""
 }
 
@@ -445,7 +469,7 @@ gpu_cool_rest() {
 }
 
 # =====================================================================
-#  Ejecución de FFmpeg (barra compacta para Warp + log limpio)
+#  Ejecución de FFmpeg (barra compacta + log limpio)
 # =====================================================================
 QUIET_RC=0
 quiet_ffmpeg() {
@@ -554,8 +578,8 @@ find_demucs_script() {
     fi
     for candidate in \
         "$SCRIPT_DIR/demuc_ffmpeg.sh" \
-        "$SCRIPT_DIR/../../audio/codigo/demuc_ffmpeg.sh" \
-        "$OUTPUT_BASE_DIR/Documents/audio/codigo/demuc_ffmpeg.sh"; do
+        "$SCRIPT_DIR/scripts/demuc_ffmpeg.sh" \
+        "$HOME/.local/bin/demuc_ffmpeg.sh"; do
         if [[ -f $candidate && -r $candidate ]]; then
             DEMUCS_SCRIPT=$(readlink -f -- "$candidate")
             return 0
@@ -1096,7 +1120,7 @@ checkpoint_matches() {
 checkpoint_save() {
     local meta="$TEMP_DIR/checkpoint.meta"
     {
-        printf 'INPUT=%s\n' "$INPUT"
+        printf 'INPUT=%s\n' "$(portable_path "$INPUT")"
         printf 'SRC_SIG=%s\n' "$SRC_SIG"
         printf 'UPDATED=%s\n' "$(date '+%F %T')"
     } > "$meta"
@@ -1490,7 +1514,7 @@ presets_menu() {
                 ;;
             2)
                 set_auto_defaults
-                read -r -p "Nombre del perfil (ej: emikukis_102): " name || continue
+                read -r -p "Nombre del perfil (ej: mi_perfil_102): " name || continue
                 name=$(printf '%s' "$name" | sed -E 's/[^A-Za-z0-9._-]+/_/g; s/^_+|_+$//g')
                 [[ -z $name ]] && { warn "Nombre inválido."; continue; }
                 if save_config_file "$PRESETS_DIR/${name}.conf" "Preset: $name"; then
@@ -1545,8 +1569,8 @@ history_record() {
         echo "Evento:         $event"
         echo "Estado:         $status"
         [[ -n $RUN_KIND ]] && echo "Tipo:           $RUN_KIND"
-        [[ -n $INPUT ]] && echo "Video original: $INPUT"
-        [[ -n $OUT_DIR ]] && echo "Carpeta salida: $OUT_DIR"
+        [[ -n $INPUT ]] && echo "Video original: $(portable_path "$INPUT")"
+        [[ -n $OUT_DIR ]] && echo "Carpeta salida: $(portable_path "$OUT_DIR")"
         [[ -n $CODE ]] && echo "Código:         $CODE"
         if [[ $VOC_ON == true ]]; then
             echo "Vocal:          incluido | ganancia ${VOC_GAIN} dB | pitch ${PITCH_VOC_INT} (x${PITCH_VOC_F})"
@@ -1560,7 +1584,7 @@ history_record() {
         fi
         echo "Velocidad:      ${SPEED_INT} (x${SPEED_F})"
         echo "Calidad:        CQ ${CQ} ($(cq_label "$CQ")) | ${VIDEO_CODEC} ${NVENC_PRESET} | AAC ${AUDIO_BR}"
-        [[ -n $FINAL_OUT ]] && echo "Resultado:      $FINAL_OUT"
+        [[ -n $FINAL_OUT ]] && echo "Resultado:      $(portable_path "$FINAL_OUT")"
         if awk -v d="$SRC_DUR" 'BEGIN{exit !(d+0 > 0)}'; then
             echo "Duración origen: $(fmt_dur "$SRC_DUR")"
         fi
@@ -1572,7 +1596,7 @@ history_record() {
         if (( ${#PROBLEMS[@]} == 0 )); then
             echo "  ninguno"
         else
-            for p in "${PROBLEMS[@]}"; do echo "  - $p"; done
+            for p in "${PROBLEMS[@]}"; do echo "  - $(redact_home_text "$p")"; done
         fi
         echo "============================================"
         echo
@@ -2403,10 +2427,15 @@ flow_batch() {
 }
 
 cleanup_orphans_menu() {
-    local raw p d sz found=()
+    local raw p d sz found=() default_dir="$HOME/Videos"
+    if command -v xdg-user-dir >/dev/null 2>&1; then
+        local xdg_vid
+        xdg_vid=$(xdg-user-dir VIDEOS 2>/dev/null || true)
+        [[ -n $xdg_vid && -d $xdg_vid ]] && default_dir="$xdg_vid"
+    fi
     echo
-    read -e -r -p "Carpeta donde buscar '$TEMP_NAME' huérfanos [$HOME/Videos]: " raw || return 0
-    p=$(clean_path "${raw:-$HOME/Videos}")
+    read -e -r -p "Carpeta donde buscar '$TEMP_NAME' huérfanos [$default_dir]: " raw || return 0
+    p=$(clean_path "${raw:-$default_dir}")
     [[ -d $p ]] || { warn "No es una carpeta válida."; return 0; }
 
     while IFS= read -r -d '' d; do
@@ -2460,6 +2489,13 @@ Sobreescritura rápida de parámetros:
   --nov-gain DB            Ganancia no-vocal en dB (o --no-nov para quitar)
   --voc-pitch N            Pitch vocal (500..2000, ej: 1020 = +2%)
   --nov-pitch N            Pitch no-vocal (500..2000, ej: 1035 = +3.5%)
+
+Variables de entorno opcionales:
+  DEMUCS_SCRIPT            Ruta al script auxiliar demuc_ffmpeg.sh
+  CONFIG_FILE              Ruta alternativa a procesar_live_auto.conf
+  HISTORY_FILE             Ruta alternativa a historial_procesar_live.txt
+  PRESETS_DIR              Carpeta alternativa para presets
+  NO_COLOR                 Si tiene valor, desactiva colores ANSI
 EOF
 }
 
