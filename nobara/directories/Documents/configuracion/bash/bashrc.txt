@@ -1,0 +1,169 @@
+# .bashrc
+
+# Source global definitions
+if [ -f /etc/bashrc ]; then
+    . /etc/bashrc
+fi
+
+# User specific environment
+if ! [[ "$PATH" =~ "$HOME/.local/bin:$HOME/bin:" ]]; then
+    PATH="$HOME/.local/bin:$HOME/bin:$PATH"
+fi
+
+# opencode
+if [ -d "$HOME/.opencode/bin" ] && [[ ":$PATH:" != *":$HOME/.opencode/bin:"* ]]; then
+    PATH="$HOME/.opencode/bin:$PATH"
+fi
+
+export PATH
+
+# Uncomment the following line if you don't like systemctl's auto-paging feature:
+# export SYSTEMD_PAGER=
+
+# User specific aliases and functions
+if [ -d ~/.bashrc.d ]; then
+    for rc in ~/.bashrc.d/*; do
+        if [ -f "$rc" ]; then
+            . "$rc"
+        fi
+    done
+fi
+unset rc
+
+# ALIAS
+alias rec1='bash "$HOME/Documents/directos/abrir.sh"'
+alias rec2='bash "$HOME/Documents/directos/edit.sh"'
+alias rec3='bash "$HOME/Documents/directos/remover.sh"'
+alias deff='bash "$HOME/Documents/audio/codigo/demuc_ffmpeg.sh"'
+alias rees='bash "$HOME/Documents/imagen/codigo/reescalar.sh"'
+alias tikt='bash "$HOME/Documents/youtube_tiktok/codigo/auto_manual_edicion/procesar_live.sh"'
+
+# FUNCIONES
+
+# >>> momentos-kick >>>
+function rec0() {
+    local nombre="$1"
+    local url="$2"
+    local minuto="$3"
+    shift 3
+    local descripcion="$*"
+
+    if [[ -z "$nombre" || -z "$url" || -z "$minuto" || -z "$descripcion" ]]; then
+        echo "Uso: rec0 <nombre> <url> <minuto> <descripción...>" >&2
+        return 1
+    fi
+
+    local archivo="$HOME/Documents/directos/momentos.txt"
+    mkdir -p "$(dirname "$archivo")"
+
+    # Formato correcto (espacios)
+    printf '%s %s %s %s\n' "$nombre" "$url" "$minuto" "$descripcion" >> "$archivo"
+
+    bash "$HOME/Documents/directos/momento.sh"
+}
+
+# >>> mpv-kick-setup >>>
+kick() {
+    local profile="kick"
+    local target=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -r|--realtime)
+                profile="kick-realtime"
+                shift
+                ;;
+            -h|--help)
+                echo "Uso: kick [-r|--realtime] <canal|url>"
+                return 0
+                ;;
+            *)
+                target="$1"
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "$target" ]]; then
+        echo "Uso: kick [-r|--realtime] <canal|url>"
+        return 1
+    fi
+
+    if [[ "$target" != http://* && "$target" != https://* ]]; then
+        target="https://kick.com/${target#/}"
+    fi
+
+    mpv --profile="$profile" "$target"
+}
+
+# >>> mpv-twitch-setup >>>
+twitch() {
+    local profile="twitch"
+    local realtime=0
+    local quality="best"
+    local target=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -r|--realtime)
+                profile="twitch-realtime"
+                realtime=1
+                shift
+                ;;
+            -q|--quality)
+                if [[ -z "${2:-}" ]]; then
+                    echo "Error: falta el valor para $1 (ej. best, 1080p60, 720p60)." >&2
+                    return 1
+                fi
+                quality="$2"
+                shift 2
+                ;;
+            -h|--help)
+                echo "Uso: twitch [-r|--realtime] [-q|--quality <calidad>] <canal|url>"
+                echo "Ejemplo: twitch -r -q 1080p60 ibai"
+                return 0
+                ;;
+            *)
+                target="$1"
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "$target" ]]; then
+        echo "Uso: twitch [-r|--realtime] [-q|--quality <calidad>] <canal|url>"
+        return 1
+    fi
+
+    if [[ "$target" != http://* && "$target" != https://* ]]; then
+        target="https://www.twitch.tv/${target#/}"
+    fi
+
+    if command -v streamlink >/dev/null 2>&1; then
+        local sl_args=(
+            --twitch-low-latency
+            --player=mpv
+            --player-fifo
+            --player-args="--profile=$profile"
+        )
+        if [[ "$realtime" -eq 1 ]]; then
+            sl_args+=(--hls-live-edge=1)
+        fi
+        if streamlink --help 2>/dev/null | grep -Fq -- "--twitch-disable-ads"; then
+            sl_args+=(--twitch-disable-ads)
+        fi
+        streamlink "${sl_args[@]}" "$target" "$quality"
+    else
+        echo "[AVISO] 'streamlink' no encontrado; usando yt-dlp (mayor latencia)." >&2
+        mpv --profile=twitch-ytdl "$target"
+    fi
+}
+
+dotfiles() {
+    local mgr="$HOME/Git/dotfiles/Core/dotfiles-manager.sh"
+    if [[ ! -x "$mgr" ]]; then
+        printf 'No se encontró dotfiles-manager en: %s\n' "$mgr" >&2
+        return 1
+    fi
+    "$mgr" "$@"
+}
