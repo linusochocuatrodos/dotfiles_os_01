@@ -4,6 +4,8 @@
 # list, remove, excludes y distro.
 # Ubicación esperada: Core/lib/ops.sh
 
+OUTPUT_BASE_DIR="${OUTPUT_BASE_DIR:-$HOME}"
+
 build_rsync_base_args() {
     local fast=${1:-false} follow_symlinks=${2:-false}
     local -a args=(-rlpt --no-owner --no-group --human-readable --itemize-changes --exclude=.git/ --exclude=.git)
@@ -52,8 +54,45 @@ run_rsync_capture() {
     local out_file=$1
     shift
     local rc=0
-    LC_ALL=C rsync "$@" > "$out_file" || rc=$?
+    # -8: salida sin escapar (si no, rsync muestra "configuraci\#303\#263n" y
+    # el escaneo de seguridad no encuentra el archivo y lo omite).
+    LC_ALL=C rsync -8 "$@" > "$out_file" || rc=$?
+    if ((rc == 24)); then
+        # 24 = archivos que desaparecieron durante la copia (cachés, temporales):
+        # no es un error real, se avisa y se continúa.
+        warn "rsync: algunos archivos desaparecieron durante la copia (se ignora)."
+        rc=0
+    fi
     return "$rc"
+}
+
+# Rutas (relativas a $HOME) que restore/rollback NUNCA deben modificar.
+# El .bashrc real sólo se lee: su contenido se copia de forma segura con sync.
+PROTECTED_HOME_RELS=(".bashrc")
+
+is_protected_home_rel() {
+    local rel=$1 p
+    rel="${rel#./}"
+    for p in "${PROTECTED_HOME_RELS[@]}"; do
+        [[ "$rel" == "$p" ]] && return 0
+    done
+    return 1
+}
+
+# ¿El argumento de sync (ruta relativa a $HOME, absoluta o del repo) abarca la
+# carpeta/archivo donde se guarda la copia segura (bashrc.txt)?
+arg_covers_safe_bashrc_dest() {
+    local arg=$1 dest_rel
+    dest_rel="$(extract_rel_under_home "$SAFE_BASHRC_DEST" 2>/dev/null)" || return 1
+    [[ -n "$arg" && "$arg" != "/" ]] && arg="${arg%/}"
+    arg="${arg#"$REPO_ROOT"/}"
+    if [[ "$arg" =~ ^[^/]+/(files|directories)/(.+)$ ]]; then
+        arg="${BASH_REMATCH[2]}"
+    fi
+    arg="${arg#"$HOME_LOGICAL"/}"
+    arg="${arg#\~/}"
+    [[ -n "$arg" ]] || return 1
+    [[ "$dest_rel" == "$arg" || "$dest_rel" == "$arg"/* ]]
 }
 
 filter_meaningful_itemize() {
@@ -94,7 +133,10 @@ preflight_scan_sync_changes() {
 
     local scan_out
     scan_out="$(make_temp_file)"
-    run_rsync_capture "$scan_out" "${args[@]}" -- "$source/" "$compare_dest/"
+    run_rsync_capture "$scan_out" "${args[@]}" -- "$source/" "$compare_dest/" || {
+        warn "No se pudo analizar '$rel' con rsync; se omite por seguridad."
+        return 1
+    }
 
     local total_issues=0 line code subpath
     while IFS= read -r line; do
@@ -111,6 +153,55 @@ preflight_scan_sync_changes() {
     done < "$scan_out"
 
     ((total_issues == 0))
+}
+
+# --- Copia segura de .bashrc (corte en # FIN) -------------------------------
+
+sync_safe_bashrc_export() {
+    local dry=${1:-false} verbose=${2:-false}
+    local src="${SAFE_BASHRC_SRC:-$HOME_LOGICAL/.bashrc}"
+    local dest="${SAFE_BASHRC_DEST:-$OUTPUT_BASE_DIR/Documents/configuracion/bash/bashrc.txt}"
+    local display_dest="${dest/#"$HOME_LOGICAL"/\$HOME}"
+
+    if [[ ! -r "$src" ]]; then
+        [[ "$verbose" == true ]] && info "[safe-bashrc] No se encontró $src; se omite copia segura."
+        return 0
+    fi
+
+    local tmp_safe
+    tmp_safe="$(make_temp_file)"
+    extract_safe_bashrc_file "$src" "$tmp_safe" || return 1
+
+    if ! check_single_file_safety "$tmp_safe" "$display_dest" false false; then
+        warn "[safe-bashrc] Bloqueado por guardia de seguridad: $display_dest"
+        return 1
+    fi
+
+    if [[ -f "$dest" ]] && cmp -s -- "$tmp_safe" "$dest"; then
+        [[ "$verbose" == true ]] && printf '%s[safe-bashrc] Sin cambios: %s%s\n' "$C_DIM" "$display_dest" "$C_OFF"
+        return 0
+    fi
+
+    if [[ "$dry" == true ]]; then
+        info "[safe-bashrc] Cambios pendientes en copia segura: $display_dest"
+        if [[ -f "$dest" ]]; then
+            diff_two_files "$display_dest (actual)" "$dest" "$display_dest (nuevo)" "$tmp_safe" || true
+        else
+            printf '  %s+ [se crearía]%s %s\n' "$C_OK" "$C_OFF" "$display_dest"
+        fi
+        return 0
+    fi
+
+    local dest_dir
+    dest_dir="$(dirname -- "$dest")"
+    mkdir -p -- "$dest_dir"
+    local tmp_dest
+    tmp_dest="$(make_temp_file "$dest_dir/.bashrc.tmp")"
+    cp -- "$tmp_safe" "$tmp_dest"
+    chmod 644 -- "$tmp_dest"
+    mv -f -- "$tmp_dest" "$dest"
+    ok "[safe-bashrc] Copia segura actualizada: $display_dest"
+    return 0
 }
 
 # --- Comando: ADD -----------------------------------------------------------
@@ -149,7 +240,7 @@ cmd_add() {
     with_lock exclusive
     init_registry_for_distro "$distro"
 
-    local item decoded abs rel kind dest registered=0 blocked=0
+    local item decoded abs rel kind dest registered=0 blocked=0 failed=0
     for item in "${raw_items[@]}"; do
         decoded="$(decode_file_uri "$item")"
         [[ "$decoded" != "/" ]] && decoded="${decoded%/}"
@@ -217,12 +308,17 @@ cmd_add() {
         while IFS= read -r arg; do rargs+=("$arg"); done < <(build_rsync_base_args false "$follow_symlinks")
 
         mkdir -p -- "$(dirname -- "$dest")"
-        local out_tmp
+        local out_tmp add_rc=0
         out_tmp="$(make_temp_file)"
         if [[ "$kind" == "directory" ]]; then
-            run_rsync_capture "$out_tmp" "${rargs[@]}" --delete -- "$abs/" "$dest/"
+            run_rsync_capture "$out_tmp" "${rargs[@]}" --delete -- "$abs/" "$dest/" || add_rc=$?
         else
-            run_rsync_capture "$out_tmp" "${rargs[@]}" -- "$abs" "$dest"
+            run_rsync_capture "$out_tmp" "${rargs[@]}" -- "$abs" "$dest" || add_rc=$?
+        fi
+        if ((add_rc != 0)); then
+            warn "rsync falló (código $add_rc) al copiar '$rel'; no se registró."
+            ((++failed))
+            continue
         fi
 
         add_entry_to_registry "$distro" "$kind"$'\t'"$rel"
@@ -231,8 +327,9 @@ cmd_add() {
     done
 
     ((blocked)) && warn "$blocked ruta(s) bloqueada(s) por la guardia de seguridad."
+    ((failed)) && warn "$failed ruta(s) no se pudieron copiar con rsync."
     ((registered)) && ok "Listo ($registered registro(s) nuevo(s))."
-    if ((blocked > 0 && registered == 0)); then
+    if ((blocked + failed > 0 && registered == 0)); then
         return 1
     fi
 }
@@ -245,6 +342,26 @@ run_sync_internal() {
     shift 9
     local -a requested_args=("$@")
 
+    local should_sync_bashrc=false
+    local -a repo_requested_args=()
+    if ((${#requested_args[@]} == 0)); then
+        should_sync_bashrc=true
+    else
+        local rarg
+        for rarg in "${requested_args[@]}"; do
+            if [[ "$rarg" == ".bashrc" || "$rarg" == */.bashrc || "$rarg" == "$SAFE_BASHRC_DEST" ]]; then
+                should_sync_bashrc=true
+                if [[ "$rarg" == "$SAFE_BASHRC_DEST" ]]; then
+                    continue
+                fi
+            fi
+            if arg_covers_safe_bashrc_dest "$rarg"; then
+                should_sync_bashrc=true
+            fi
+            repo_requested_args+=("$rarg")
+        done
+    fi
+
     local include_common=false
     [[ -z "$requested_distro" && -z "${ACTIVE_DISTRO:-}" ]] && include_common=true
 
@@ -254,156 +371,181 @@ run_sync_internal() {
         [[ -n "$d" ]] && active_distros+=("$d")
     done < <(resolve_target_distros "$requested_distro" "$all_distros" "$include_common")
 
-    if ((${#active_distros[@]} == 0)); then
-        warn "Aún no hay elementos registrados. Usá: $SCRIPT_NAME add RUTA"
-        return 0
-    fi
-
+    local skip_repo_sync=false
     local -a work_items=()
     local entry kind rel
-    if ((${#requested_args[@]})); then
-        local arg match
-        for arg in "${requested_args[@]}"; do
-            while IFS= read -r match; do
-                [[ -n "$match" ]] && work_items+=("$match")
-            done < <(resolve_registered_argument "$arg" "${active_distros[@]}")
+
+    if ((${#active_distros[@]} == 0)); then
+        warn "Aún no hay elementos registrados. Usá: $SCRIPT_NAME add RUTA"
+        skip_repo_sync=true
+    elif ((${#repo_requested_args[@]})); then
+        local arg match line_m
+        for arg in "${repo_requested_args[@]}"; do
+            if [[ "$arg" == ".bashrc" || "$arg" == */.bashrc ]]; then
+                if match="$(resolve_registered_argument "$arg" "${active_distros[@]}" 2>/dev/null)"; then
+                    while IFS= read -r line_m; do
+                        [[ -n "$line_m" ]] && work_items+=("$line_m")
+                    done <<< "$match"
+                fi
+            else
+                while IFS= read -r match; do
+                    [[ -n "$match" ]] && work_items+=("$match")
+                done < <(resolve_registered_argument "$arg" "${active_distros[@]}")
+            fi
         done
+        ((${#work_items[@]})) || skip_repo_sync=true
     else
         for d in "${active_distros[@]}"; do
             while IFS=$'\t' read -r kind rel; do
                 work_items+=("$d"$'\t'"$kind"$'\t'"$rel")
             done < <(read_distro_entries "$d")
         done
-    fi
-
-    if ((${#work_items[@]} == 0)); then
-        warn "No hay entradas registradas en (${active_distros[*]}). Agregá rutas con 'add'."
-        return 0
+        if ((${#work_items[@]} == 0)); then
+            warn "No hay entradas registradas en (${active_distros[*]}). Agregá rutas con 'add'."
+            skip_repo_sync=true
+        fi
     fi
 
     local changed_items=0 unchanged_items=0 missing_items=0 pruned_items=0 blocked_items=0 skipped_override=0
     local src dest tmp_out meaning_line
 
-    for entry in "${work_items[@]}"; do
-        IFS=$'\t' read -r d kind rel <<< "$entry"
-        src="$(source_for_rel "$rel")"
-        dest="$(destination_for_distro "$d" "$kind" "$rel")"
+    # La copia segura de .bashrc va ANTES del rsync hacia el repo: si
+    # $HOME/Documents/configuracion está registrado, así rsync ya ve el
+    # bashrc.txt actualizado y alcanza con un solo sync.
+    if [[ "$should_sync_bashrc" == true ]]; then
+        sync_safe_bashrc_export "$dry" "$verbose" || ((++blocked_items))
+    fi
 
-        if [[ "$d" == "common" && "$all_distros" != true ]]; then
-            local overriding_d=""
-            if overriding_d="$(is_overridden_in_active_distros "$rel" "${active_distros[@]}")"; then
-                [[ "$verbose" == true ]] && info "[$d] Omitido '$rel' (gestionado por distro '$overriding_d')."
-                ((++skipped_override))
+    if [[ "$skip_repo_sync" != true ]]; then
+        for entry in "${work_items[@]}"; do
+            IFS=$'\t' read -r d kind rel <<< "$entry"
+            src="$(source_for_rel "$rel")"
+            dest="$(destination_for_distro "$d" "$kind" "$rel")"
+
+            if [[ "$d" == "common" && "$all_distros" != true ]]; then
+                local overriding_d=""
+                if overriding_d="$(is_overridden_in_active_distros "$rel" "${active_distros[@]}")"; then
+                    [[ "$verbose" == true ]] && info "[$d] Omitido '$rel' (gestionado por distro '$overriding_d')."
+                    ((++skipped_override))
+                    continue
+                fi
+            fi
+
+            if [[ ! -e "$src" && ! -L "$src" ]]; then
+                ((++missing_items))
+                if [[ "$prune_missing" == true ]]; then
+                    if [[ "$dry" == true ]]; then
+                        printf '%s[%s] *prune-missing   %s%s\n' "$C_WARN" "$d" "${dest#"$REPO_ROOT"/}" "$C_OFF"
+                    else
+                        if confirm "[$d] El origen '$rel' no existe en \$HOME. ¿Borrar copia del repo y desregistrar?" "$assume_yes"; then
+                            [[ -e "$dest" || -L "$dest" ]] && safe_rm_repo_path "$dest"
+                            remove_entry_from_registry "$d" "$kind" "$rel"
+                            ok "[$d] Purgado del repositorio: $rel"
+                            ((++pruned_items))
+                        else
+                            warn "[$d] Conservado: $rel"
+                        fi
+                    fi
+                else
+                    warn "[$d] Ausente en \$HOME (copia conservada): $rel"
+                fi
                 continue
             fi
-        fi
 
-        if [[ ! -e "$src" && ! -L "$src" ]]; then
-            ((++missing_items))
-            if [[ "$prune_missing" == true ]]; then
+            if [[ "$kind" == "directory" && ! -d "$src" ]]; then
+                warn "[$d] Conflicto de tipo: '$rel' está como directory, pero en \$HOME ya no es directorio."
+                ((++blocked_items))
+                continue
+            fi
+            if [[ "$kind" == "file" && -d "$src" && ! -L "$src" ]]; then
+                warn "[$d] Conflicto de tipo: '$rel' está como file, pero en \$HOME ahora es directorio."
+                ((++blocked_items))
+                continue
+            fi
+
+            local -a extra_excludes=()
+            if [[ "$d" == "common" && "$kind" == "directory" && "$all_distros" != true ]]; then
+                local ex
+                while IFS= read -r ex; do
+                    [[ -n "$ex" ]] && extra_excludes+=("$ex")
+                done < <(collect_overlay_excludes_for_common_dir "$rel" "${active_distros[@]}")
+            fi
+
+            if ! preflight_scan_sync_changes "$kind" "$src" "$dest" "$rel" "$fast" false "$allow_sensitive" "$allow_large" "${extra_excludes[@]+"${extra_excludes[@]}"}"; then
+                warn "[$d] Bloqueado por seguridad/tamaño: $rel (se omite)."
+                ((++blocked_items))
+                continue
+            fi
+
+            local -a rargs=()
+            local arg ex
+            while IFS= read -r arg; do rargs+=("$arg"); done < <(build_rsync_base_args "$fast" false)
+            if ((${#extra_excludes[@]})); then
+                for ex in "${extra_excludes[@]}"; do
+                    [[ -n "$ex" ]] && rargs+=(--exclude="$ex")
+                done
+            fi
+            [[ "$dry" == true ]] && rargs+=(--dry-run)
+
+            local sync_rc=0
+            tmp_out="$(make_temp_file)"
+            if [[ "$kind" == "directory" ]]; then
+                local target_dest="$dest"
                 if [[ "$dry" == true ]]; then
-                    printf '%s[%s] *prune-missing   %s%s\n' "$C_WARN" "$d" "${dest#"$REPO_ROOT"/}" "$C_OFF"
+                    [[ -d "$dest" ]] || target_dest="$(make_temp_dir)"
                 else
-                    if confirm "[$d] El origen '$rel' no existe en \$HOME. ¿Borrar copia del repo y desregistrar?" "$assume_yes"; then
-                        [[ -e "$dest" || -L "$dest" ]] && safe_rm_repo_path "$dest"
-                        remove_entry_from_registry "$d" "$kind" "$rel"
-                        ok "[$d] Purgado del repositorio: $rel"
-                        ((++pruned_items))
-                    else
-                        warn "[$d] Conservado: $rel"
+                    mkdir -p -- "$dest"
+                fi
+                run_rsync_capture "$tmp_out" "${rargs[@]}" --delete -- "$src/" "$target_dest/" || sync_rc=$?
+            else
+                local target_dest="$dest"
+                if [[ "$dry" == true ]]; then
+                    if [[ ! -d "$(dirname -- "$dest")" ]]; then
+                        local tmp_dir
+                        tmp_dir="$(make_temp_dir)"
+                        target_dest="$tmp_dir/$(basename -- "$dest")"
                     fi
+                else
+                    mkdir -p -- "$(dirname -- "$dest")"
                 fi
-            else
-                warn "[$d] Ausente en \$HOME (copia conservada): $rel"
+                run_rsync_capture "$tmp_out" "${rargs[@]}" -- "$src" "$target_dest" || sync_rc=$?
             fi
-            continue
-        fi
 
-        if [[ "$kind" == "directory" && ! -d "$src" ]]; then
-            warn "[$d] Conflicto de tipo: '$rel' está como directory, pero en \$HOME ya no es directorio."
-            ((++blocked_items))
-            continue
-        fi
-        if [[ "$kind" == "file" && -d "$src" && ! -L "$src" ]]; then
-            warn "[$d] Conflicto de tipo: '$rel' está como file, pero en \$HOME ahora es directorio."
-            ((++blocked_items))
-            continue
-        fi
-
-        local -a extra_excludes=()
-        if [[ "$d" == "common" && "$kind" == "directory" && "$all_distros" != true ]]; then
-            local ex
-            while IFS= read -r ex; do
-                [[ -n "$ex" ]] && extra_excludes+=("$ex")
-            done < <(collect_overlay_excludes_for_common_dir "$rel" "${active_distros[@]}")
-        fi
-
-        if ! preflight_scan_sync_changes "$kind" "$src" "$dest" "$rel" "$fast" false "$allow_sensitive" "$allow_large" "${extra_excludes[@]+"${extra_excludes[@]}"}"; then
-            warn "[$d] Bloqueado por seguridad/tamaño: $rel (se omite)."
-            ((++blocked_items))
-            continue
-        fi
-
-        local -a rargs=()
-        local arg ex
-        while IFS= read -r arg; do rargs+=("$arg"); done < <(build_rsync_base_args "$fast" false)
-        if ((${#extra_excludes[@]})); then
-            for ex in "${extra_excludes[@]}"; do
-                [[ -n "$ex" ]] && rargs+=(--exclude="$ex")
-            done
-        fi
-        [[ "$dry" == true ]] && rargs+=(--dry-run)
-
-        tmp_out="$(make_temp_file)"
-        if [[ "$kind" == "directory" ]]; then
-            local target_dest="$dest"
-            if [[ "$dry" == true ]]; then
-                [[ -d "$dest" ]] || target_dest="$(make_temp_dir)"
-            else
-                mkdir -p -- "$dest"
+            if ((sync_rc != 0)); then
+                warn "[$d] rsync falló (código $sync_rc) en: $rel (se omite)."
+                ((++blocked_items))
+                continue
             fi
-            run_rsync_capture "$tmp_out" "${rargs[@]}" --delete -- "$src/" "$target_dest/"
-        else
-            local target_dest="$dest"
-            if [[ "$dry" == true ]]; then
-                if [[ ! -d "$(dirname -- "$dest")" ]]; then
-                    local tmp_dir
-                    tmp_dir="$(make_temp_dir)"
-                    target_dest="$tmp_dir/$(basename -- "$dest")"
-                fi
+
+            local -a lines=()
+            while IFS= read -r meaning_line; do
+                [[ -n "$meaning_line" ]] && lines+=("$meaning_line")
+            done < <(filter_meaningful_itemize "$tmp_out")
+
+            if ((${#lines[@]})); then
+                ((++changed_items))
+                info "[$d] Cambios en: $rel"
+                printf '  %s\n' "${lines[@]}"
             else
-                mkdir -p -- "$(dirname -- "$dest")"
+                ((++unchanged_items))
+                [[ "$verbose" == true ]] && printf '%s[%s] Sin cambios: %s%s\n' "$C_DIM" "$d" "$rel" "$C_OFF"
             fi
-            run_rsync_capture "$tmp_out" "${rargs[@]}" -- "$src" "$target_dest"
+        done
+
+        local label="Sincronización"
+        [[ "$dry" == true ]] && label="Vista previa"
+        printf '\n%s (%s): %d con cambios, %d sin cambios, %d ausentes' \
+            "$label" "${active_distros[*]}" "$changed_items" "$unchanged_items" "$missing_items"
+        ((pruned_items)) && printf ', %d purgados' "$pruned_items"
+        ((blocked_items)) && printf ', %d bloqueados' "$blocked_items"
+        ((skipped_override)) && printf ', %d delegados' "$skipped_override"
+        printf '.\n'
+
+        if ((missing_items > 0)) && [[ "$prune_missing" != true ]]; then
+            warn "Hay $missing_items ruta(s) ausente(s) en \$HOME. Usá --prune-missing o '$SCRIPT_NAME remove --purge RUTA' para quitarlas."
         fi
-
-        local -a lines=()
-        while IFS= read -r meaning_line; do
-            [[ -n "$meaning_line" ]] && lines+=("$meaning_line")
-        done < <(filter_meaningful_itemize "$tmp_out")
-
-        if ((${#lines[@]})); then
-            ((++changed_items))
-            info "[$d] Cambios en: $rel"
-            printf '  %s\n' "${lines[@]}"
-        else
-            ((++unchanged_items))
-            [[ "$verbose" == true ]] && printf '%s[%s] Sin cambios: %s%s\n' "$C_DIM" "$d" "$rel" "$C_OFF"
-        fi
-    done
-
-    local label="Sincronización"
-    [[ "$dry" == true ]] && label="Vista previa"
-    printf '\n%s (%s): %d con cambios, %d sin cambios, %d ausentes' \
-        "$label" "${active_distros[*]}" "$changed_items" "$unchanged_items" "$missing_items"
-    ((pruned_items)) && printf ', %d purgados' "$pruned_items"
-    ((blocked_items)) && printf ', %d bloqueados' "$blocked_items"
-    ((skipped_override)) && printf ', %d delegados' "$skipped_override"
-    printf '.\n'
-
-    if ((missing_items > 0)) && [[ "$prune_missing" != true ]]; then
-        warn "Hay $missing_items ruta(s) ausente(s) en \$HOME. Usá --prune-missing o '$SCRIPT_NAME remove --purge RUTA' para quitarlas."
     fi
+
     ((blocked_items == 0))
 }
 
@@ -758,7 +900,19 @@ cmd_restore() {
         done
     fi
 
-    ((${#entries[@]})) || die "No hay elementos registrados para restaurar en (${active_distros[*]})."
+    local -a safe_entries=()
+    local p_d p_rel
+    for entry in "${entries[@]}"; do
+        IFS=$'\t' read -r p_d _ p_rel <<< "$entry"
+        if is_protected_home_rel "$p_rel"; then
+            warn "[$p_d] Protegido, no se restaura: \$HOME/$p_rel (el .bashrc nunca se modifica; su contenido sólo se copia de forma segura con sync)."
+            continue
+        fi
+        safe_entries+=("$entry")
+    done
+    entries=("${safe_entries[@]+"${safe_entries[@]}"}")
+
+    ((${#entries[@]})) || die "No hay elementos para restaurar en (${active_distros[*]}) (el .bashrc está protegido)."
 
     printf '%sDistribuciones a aplicar (en orden):%s %s\n' "$C_BOLD" "$C_OFF" "${active_distros[*]}"
     printf '%sModo:%s %s\n' "$C_BOLD" "$C_OFF" "$mode"
@@ -901,6 +1055,10 @@ cmd_rollback() {
     printf 'Se revertirá desde el snapshot %s:\n' "$target_id"
     local d kind rel existed mode_flag
     while IFS=$'\t' read -r d kind rel existed mode_flag; do
+        if is_protected_home_rel "$rel"; then
+            warn "Protegido, se omite en el rollback: \$HOME/$rel"
+            continue
+        fi
         valid_rel_path "$rel" || die "Ruta inválida en snapshot: $rel"
         if [[ "$existed" == "1" ]]; then
             printf '  [restaurar estado previo] %s/%s\n' "$HOME_LOGICAL" "$rel"
@@ -915,6 +1073,7 @@ cmd_rollback() {
     }
 
     while IFS=$'\t' read -r d kind rel existed mode_flag; do
+        is_protected_home_rel "$rel" && continue
         local home_target="$HOME_LOGICAL/$rel"
         local snap_src="$bdir/data/$rel"
         is_within "$home_target" "$HOME_LOGICAL" && [[ "$home_target" != "$HOME_LOGICAL" ]] || {

@@ -5,6 +5,7 @@
 
 set -Eeuo pipefail
 IFS=$'\n\t'
+OUTPUT_BASE_DIR="${OUTPUT_BASE_DIR:-$HOME}"
 
 command -v readlink >/dev/null 2>&1 || {
     printf 'Error: falta el programa requerido: readlink\n' >&2
@@ -51,7 +52,8 @@ Comandos principales:
         --allow-large         Permite archivos mayores a DOTFILES_MAX_FILE_MB (10 MiB).
     -y, --yes                 Omite confirmación si el destino ya existía.
 
-  sync [OPCIONES] [RUTA...]   Copia cambios desde $HOME hacia el repositorio.
+  sync [OPCIONES] [RUTA...]   Copia cambios desde $HOME hacia el repositorio
+                              y actualiza la copia segura de $HOME/.bashrc (hasta '# FIN').
     -d, --distro NOMBRE       Sincroniza esa distribución (o 'auto').
         --all-distros         Sincroniza todas las distribuciones del repositorio.
     -n, --dry-run             Vista previa sin modificar el repositorio.
@@ -78,6 +80,8 @@ Comandos principales:
     -n, --dry-run             Vista previa sin modificar $HOME.
         --no-backup           No crea snapshot previo antes de modificar $HOME.
     -y, --yes                 Omite confirmación interactiva.
+                              Nota: restore y rollback NUNCA modifican $HOME/.bashrc;
+                              su contenido sólo se copia de forma segura con sync.
 
   rollback [--list|-y] [ID]   Revierte una restauración desde snapshots locales.
   list [-d NOMBRE|--all-distros]
@@ -95,12 +99,14 @@ Comandos principales:
         --allow-sensitive     Omite auditoría previa al commit.
         -m MENSAJE            Acepta sintaxis estándar git commit -m.
   push                        Envía commits existentes usando configuración de Git.
-  git-manual                  add + commit (mensaje + fecha/hora) + push (usuario/token en memoria).
+  git-manual                  add + commit (mensaje + fecha/hora) + push (user/token en memoria).
   git-auto                    add + commit aleatorio (palabras+número+fecha/hora) + push automático.
   doctor                      Verifica requisitos, versiones, symlinks e integridad.
   help                        Muestra esta ayuda.
 
 Variables opcionales:
+  OUTPUT_BASE_DIR             Base para salidas seguras (defecto: $HOME).
+  DOTFILES_SAFE_BASHRC_DEST   Destino alternativo para la copia segura de .bashrc.
   DOTFILES_DISTRO             Fuerza distribución local (sobrescribe /etc/os-release).
   DOTFILES_MAX_FILE_MB        Límite por archivo en MiB (defecto: 10).
   DOTFILES_MAX_BACKUPS        Snapshots locales conservados (defecto: 10).
@@ -222,7 +228,7 @@ menu_action_sync() {
     clear_screen
     local active_d
     active_d="$(effective_active_distro)"
-    printf '%sSincronizar cambios ($HOME → Repo)%s [activa: %s]\n\n' "$C_BOLD" "$C_OFF" "$active_d"
+    printf '%sSincronizar cambios ($HOME → Repo + copia segura .bashrc)%s [activa: %s]\n\n' "$C_BOLD" "$C_OFF" "$active_d"
     printf '  [1] Sync de %s [Enter]\n' "$active_d"
     printf '  [2] Vista previa (--dry-run)\n'
     printf '  [3] Sync de todas las distros del repo (--all-distros)\n'
@@ -459,7 +465,7 @@ menu_action_distro() {
         if ! is_valid_distro_name "$chosen"; then
             warn "Nombre inválido o reservado: '$chosen' (no uses Core, .dotfiles, .git, auto ni all)."
             pause_menu
-            return 1
+            return 0
         fi
         info "La carpeta '${chosen}/' se creará automáticamente en el repo al agregar tu primera ruta."
     elif [[ "$opt" =~ ^[0-9]+$ ]] && ((opt >= 2 && opt < 2 + ${#existing[@]})); then
@@ -467,7 +473,7 @@ menu_action_distro() {
     else
         warn "Opción inválida."
         pause_menu
-        return 1
+        return 0
     fi
 
     local persist_opt
@@ -518,7 +524,7 @@ cmd_menu() {
         cat <<EOF
  ${C_BOLD}Respaldo (\$HOME → Repo):${C_OFF}
    1) add           Registrar archivo(s) o carpeta(s) (arrastrar directo)
-   2) sync          Sincronizar cambios al repositorio (o dry-run)
+   2) sync          Sincronizar cambios al repositorio (o dry-run) + .bashrc seguro
    3) status        Vista previa de sync + estado de Git
    4) diff          Ver diferencias línea por línea (\$HOME ↔ Repo)
 

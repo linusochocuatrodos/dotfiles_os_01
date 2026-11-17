@@ -9,12 +9,6 @@ fi
 if ! [[ "$PATH" =~ "$HOME/.local/bin:$HOME/bin:" ]]; then
     PATH="$HOME/.local/bin:$HOME/bin:$PATH"
 fi
-
-# opencode
-if [ -d "$HOME/.opencode/bin" ] && [[ ":$PATH:" != *":$HOME/.opencode/bin:"* ]]; then
-    PATH="$HOME/.opencode/bin:$PATH"
-fi
-
 export PATH
 
 # Uncomment the following line if you don't like systemctl's auto-paging feature:
@@ -31,12 +25,13 @@ fi
 unset rc
 
 # ALIAS
-alias rec1='bash "$HOME/Documents/directos/abrir.sh"'
-alias rec2='bash "$HOME/Documents/directos/edit.sh"'
-alias rec3='bash "$HOME/Documents/directos/remover.sh"'
-alias deff='bash "$HOME/Documents/audio/codigo/demuc_ffmpeg.sh"'
-alias rees='bash "$HOME/Documents/imagen/codigo/reescalar.sh"'
-alias tikt='bash "$HOME/Documents/youtube_tiktok/codigo/auto_manual_edicion/procesar_live.sh"'
+alias rec1='bash $HOME/Documents/directos/abrir.sh'
+alias rec2='bash $HOME/Documents/directos/edit.sh'
+alias rec3='bash $HOME/Documents/directos/remover.sh'
+alias deff='bash $HOME/Documents/audio/codigo/demuc_ffmpeg.sh'
+alias rees='bash $HOME/Documents/imagen/codigo/reescalar.sh'
+alias tikt='bash $HOME/Documents/youtube_tiktok/codigo/auto_manual_edicion/procesar_live.sh'
+alias cdvault='cd "$HOME/Documents/obsidian_nobara/nobara"'
 
 # FUNCIONES
 
@@ -166,4 +161,32 @@ dotfiles() {
         return 1
     fi
     "$mgr" "$@"
+}
+
+# === Obsidian y Gestor de Vault ===
+obsidian() {
+    local app="$HOME/App/obsidian/Obsidian-1.15.1.appimage"
+    if [[ ! -x "$app" ]]; then
+        local found
+        for found in "$HOME/App/obsidian"/Obsidian*.[Aa]pp[Ii]mage; do
+            [[ -x "$found" ]] && app="$found" && break
+        done
+    fi
+    if [[ ! -x "$app" ]]; then
+        echo "Error: no existe o falta permiso de ejecucion en $app" >&2
+        return 1
+    fi
+    setsid -f "$app" "$@" >/dev/null 2>&1
+}
+
+nota() {
+    local script="$HOME/Documents/obsidian_nobara/nobara/crear_nota.py"
+    if [[ -f "./crear_nota.py" ]]; then
+        script="./crear_nota.py"
+    fi
+    if [[ ! -f "$script" ]]; then
+        echo "Error: no se encontro $script" >&2
+        return 1
+    fi
+    python3 "$script" "$@"
 }

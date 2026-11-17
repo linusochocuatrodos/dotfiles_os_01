@@ -3,6 +3,7 @@
 # Utilidades base, bloqueo, gestión de distribuciones, rutas y registro .tsv.
 # Ubicación esperada: Core/lib/core.sh
 
+OUTPUT_BASE_DIR="${OUTPUT_BASE_DIR:-$HOME}"
 MAX_FILE_MB="${DOTFILES_MAX_FILE_MB:-10}"
 MAX_BACKUP_SNAPSHOTS="${DOTFILES_MAX_BACKUPS:-10}"
 ACTIVE_DISTRO=""
@@ -57,7 +58,7 @@ require() {
 check_dependencies() {
     ((BASH_VERSINFO[0] >= 4)) || die "Se requiere Bash 4.0 o superior (actual: ${BASH_VERSION:-desconocida})."
     local tool
-    for tool in git rsync readlink awk grep diff flock sort find mktemp date cksum basename dirname mkdir mv rm rmdir wc stat; do
+    for tool in git rsync readlink awk grep diff flock sort find mktemp date cksum basename dirname mkdir mv rm rmdir wc stat cmp cp chmod; do
         require "$tool"
     done
 }
@@ -66,6 +67,8 @@ init_environment() {
     check_dependencies
     [[ -n "${HOME:-}" ]] || die "La variable \$HOME no está definida."
 
+    OUTPUT_BASE_DIR="${OUTPUT_BASE_DIR:-$HOME}"
+
     REPO_ROOT="$(git -C "$CORE_DIR" rev-parse --show-toplevel 2>/dev/null)" || {
         die "Este script debe vivir dentro de un repositorio Git."
     }
@@ -73,6 +76,9 @@ init_environment() {
     HOME_LOGICAL="${HOME%/}"
     [[ -n "$HOME_LOGICAL" ]] || HOME_LOGICAL="/"
     HOME_REAL="$(readlink -f -- "$HOME")"
+
+    SAFE_BASHRC_SRC="$HOME_LOGICAL/.bashrc"
+    SAFE_BASHRC_DEST="${DOTFILES_SAFE_BASHRC_DEST:-$OUTPUT_BASE_DIR/Documents/configuracion/bash/bashrc.txt}"
 
     STATE_DIR="$REPO_ROOT/.dotfiles"
     DISTROS_STATE_DIR="$STATE_DIR/distros"
@@ -238,7 +244,7 @@ install_hint_for_tool() {
         flock) pkg="util-linux" ;;
         awk) pkg="gawk" ;;
         readlink|sort|stat|rmdir) pkg="coreutils" ;;
-        diff) pkg="diffutils" ;;
+        diff|cmp) pkg="diffutils" ;;
         find) pkg="findutils" ;;
         *) pkg="$tool" ;;
     esac
@@ -507,6 +513,7 @@ validate_source_for_add() {
     is_within "$real_check" "$REPO_ROOT" && die "El enlace apunta dentro del repositorio."
     is_within "$REPO_ROOT" "$abs" && die "No se puede registrar una carpeta que contiene al repositorio."
     is_within "$REPO_ROOT" "$real_check" && die "La ruta contiene al repositorio."
+    return 0
 }
 
 # --- Registro atómico y resolución de rutas ---------------------------------

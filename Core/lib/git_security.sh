@@ -1,11 +1,100 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Seguridad (guardia de secretos, audit), operaciones Git (manual/auto) y doctor.
+# Seguridad (guardia de secretos, audit), extracción segura de .bashrc,
+# operaciones Git (manual/auto) y doctor.
 # Ubicación esperada: Core/lib/git_security.sh
 
-SENSITIVE_NAME_RE='^(\.env(\..+)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|kdbx|jks|ovpn)|\.netrc|\.pgpass|\.my\.cnf|credentials\.(json|ya?ml|toml|ini|txt)|secrets?\.(json|ya?ml|toml|ini|env)|auth\.json|cookies.*\.sqlite.*|Cookies|Login Data.*|key4\.db|logins\.json|places\.sqlite|\.(bash|zsh|sh|python|psql|mysql|sqlite)_history)$'
+OUTPUT_BASE_DIR="${OUTPUT_BASE_DIR:-$HOME}"
+
+SENSITIVE_NAME_RE='^(\.env(\..+)?|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|kdbx|jks|ovpn)|\.netrc|\.pgpass|\.my\.cnf|credentials\.(json|ya?ml|toml|ini|txt)|.*[-_.]?secrets?\.(json|ya?ml|toml|ini|env|sh)|auth\.json|cookies.*\.sqlite.*|Cookies|Login Data.*|key4\.db|logins\.json|places\.sqlite|\.(bash|zsh|sh|python|psql|mysql|sqlite)_history)$'
 SENSITIVE_NAME_ALLOW_RE='^\.env\.(example|sample|template|dist)$'
 SENSITIVE_CONTENT_RE='-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[0-9A-Za-z-]{10,}|glpat-[0-9A-Za-z_-]{20,}|npm_[A-Za-z0-9]{36}|sk-(proj|live|test|ant-api)[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9]{40,}'
+
+BASHRC_FIN_RE='^[[:space:]]*#[[:space:]]*FIN([[:space:]]*[-_]?BACKUP)?[[:space:]]*$'
+BASHRC_SENSITIVE_VAR_RE='^[[:space:]]*(EXPORT[[:space:]]+|DECLARE[[:space:]]+(-[A-Z]+[[:space:]]+)?|TYPESET[[:space:]]+(-[A-Z]+[[:space:]]+)?|LOCAL[[:space:]]+)?([A-Z_][A-Z0-9_]*_)?(API_KEY|ACCESS_KEY|SECRET_KEY|PRIVATE_KEY|AUTH_KEY|CLIENT_SECRET|BEARER_TOKEN|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)[[:space:]]*='
+BASHRC_URL_CRED_RE='https?://[^[:space:]:/]+:[^[:space:]@]+@'
+
+# --- Extracción y verificación segura de .bashrc (corte en # FIN) -----------
+
+extract_safe_bashrc_file() {
+    local src=$1 dest=$2
+    local raw_cut_tmp
+    raw_cut_tmp="$(make_temp_file)"
+    : > "$raw_cut_tmp"
+
+    # 1) Copiar sólo lo que está por encima del marcador "# FIN"
+    local found_fin=false line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        if [[ "${line^^}" =~ $BASHRC_FIN_RE ]]; then
+            found_fin=true
+            break
+        fi
+        printf '%s\n' "$line" >> "$raw_cut_tmp"
+    done < "$src"
+
+    if [[ "$found_fin" != true ]]; then
+        warn "[safe-bashrc] No se encontró el marcador '# FIN' en $src."
+        warn "[safe-bashrc] Agregá '# FIN' al final de tu bloque portable para excluir líneas de instaladores."
+        return 1
+    fi
+
+    # 2) Reemplazar rutas personales (/home/<usuario>...) por $HOME y limpiar líneas vacías finales
+    awk -v p1="$HOME_LOGICAL" -v p2="$HOME_REAL" -v p3="${USER:+/home/$USER}" '
+    function replace_home_literal(str, pat,    idx, out, plen, after) {
+        if (pat == "" || pat == "/") return str
+        plen = length(pat)
+        out = ""
+        while ((idx = index(str, pat)) > 0) {
+            after = substr(str, idx + plen, 1)
+            if (after == "" || after ~ /^[\/:"'\'' \t,;)|&]/) {
+                out = out substr(str, 1, idx - 1) "$HOME"
+                str = substr(str, idx + plen)
+            } else {
+                out = out substr(str, 1, idx + plen - 1)
+                str = substr(str, idx + plen)
+            }
+        }
+        return out str
+    }
+    {
+        line = $0
+        line = replace_home_literal(line, p1)
+        if (p2 != "" && p2 != p1) line = replace_home_literal(line, p2)
+        if (p3 != "" && p3 != p1 && p3 != p2) line = replace_home_literal(line, p3)
+        lines[NR] = line
+        if (line !~ /^[[:space:]]*$/) last_nonempty = NR
+    }
+    END {
+        for (i = 1; i <= last_nonempty; i++) print lines[i]
+    }' "$raw_cut_tmp" > "$dest"
+
+    # 3) Verificar estrictamente que NO haya secretos ni credenciales encima de "# FIN"
+    local lineno=0 issues=0 upper_line
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((++lineno))
+        upper_line="${line^^}"
+        if [[ "$upper_line" =~ $BASHRC_SENSITIVE_VAR_RE ]]; then
+            warn "[safe-bashrc] Bloqueado encima de '# FIN' (línea $lineno): variable sensible detectada."
+            ((++issues))
+        elif [[ "$line" =~ $SENSITIVE_CONTENT_RE ]]; then
+            warn "[safe-bashrc] Bloqueado encima de '# FIN' (línea $lineno): patrón de clave/token detectado."
+            ((++issues))
+        elif [[ "$line" =~ $BASHRC_URL_CRED_RE ]]; then
+            warn "[safe-bashrc] Bloqueado encima de '# FIN' (línea $lineno): URL con credenciales embebidas."
+            ((++issues))
+        elif [[ "$line" =~ (^|[[:space:]\;\|&])sshpass[[:space:]]+-p[[:space:]] ]]; then
+            warn "[safe-bashrc] Bloqueado encima de '# FIN' (línea $lineno): contraseña inline en sshpass."
+            ((++issues))
+        fi
+    done < "$dest"
+
+    if ((issues > 0)); then
+        warn "[safe-bashrc] Mové esas claves a ~/.bashrc.d/99-secrets.sh o debajo de '# FIN'."
+        return 1
+    fi
+    return 0
+}
 
 # --- Guardia de secretos, tamaño y auditoría -------------------------------
 
@@ -123,7 +212,7 @@ scan_staged_files_for_secrets() {
             ((++issues))
         fi
     done < <(git -C "$REPO_ROOT" diff --cached --name-only -z --diff-filter=ACMR)
-    return "$issues"
+    ((issues == 0))
 }
 
 unstage_all_safely() {
@@ -438,9 +527,10 @@ cmd_doctor() {
     printf 'Gestor pqts:     %s\n' "$(detect_pkg_manager)"
     printf 'Exclusiones:     %s\n' "${EXCLUDES_FILE#"$REPO_ROOT"/}"
     printf 'Snapshots:       %s\n' "$BACKUP_ROOT"
+    printf 'Bashrc seguro:   %s\n' "$SAFE_BASHRC_DEST"
 
     local tool ver
-    for tool in bash git rsync flock readlink awk grep diff sort find; do
+    for tool in bash git rsync flock readlink awk grep diff cmp sort find; do
         if command -v "$tool" >/dev/null 2>&1; then
             ver="$("$tool" --version 2>/dev/null | head -n1 || true)"
             ok "  [OK] $tool ${ver:+($ver)}"
