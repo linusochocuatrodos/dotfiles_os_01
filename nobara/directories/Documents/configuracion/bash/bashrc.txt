@@ -58,6 +58,223 @@ function rec0() {
 }
 
 # >>> mpv-kick-setup >>>
+# kick: abre un canal de Kick con mpv (que usa yt-dlp por detrás).
+# Uso: kick [-r|--realtime] <canal|url>
+# Requisitos: bash 4+, mpv, yt-dlp, curl, python3.
+# Instalación: pega este bloque en tu ~/.bashrc, o guárdalo como kick.sh
+# y añade a tu ~/.bashrc:  source "$HOME/ruta/a/kick.sh"
+# Los perfiles de mpv (kick, kick-realtime) se definen en tu mpv.conf.
+
+# Detecta cómo está instalado yt-dlp.
+# Imprime: none | standalone | pipx | pip-venv | pip-user | pip | apt | pacman | dnf | snap | brew
+_kick_ytdlp_method() {
+    local bin real size
+    bin=$(command -v yt-dlp 2>/dev/null) || { echo none; return; }
+    real=$(readlink -f "$bin" 2>/dev/null || echo "$bin")
+
+    case "$real" in
+        */pipx/venvs/*)                        echo pipx; return ;;
+        /snap/*|/var/lib/snapd/*)              echo snap; return ;;
+        */Cellar/*|*/linuxbrew/*|*/homebrew/*) echo brew; return ;;
+    esac
+
+    if command -v dpkg >/dev/null 2>&1 && dpkg -S "$real" >/dev/null 2>&1; then
+        echo apt; return
+    elif command -v pacman >/dev/null 2>&1 && pacman -Qo "$real" >/dev/null 2>&1; then
+        echo pacman; return
+    elif command -v rpm >/dev/null 2>&1 && rpm -qf "$real" >/dev/null 2>&1; then
+        echo dnf; return
+    fi
+
+    # Binario independiente (ELF o zipimport): pesa mucho más que el script de pip.
+    size=$(wc -c < "$real" 2>/dev/null || echo 0)
+    if [[ "$size" -gt 100000 ]]; then
+        echo standalone
+    elif [[ -n "${VIRTUAL_ENV:-}" && "$real" == "$VIRTUAL_ENV"/* ]]; then
+        echo pip-venv
+    elif [[ "$real" == "$HOME"/.local/* ]]; then
+        echo pip-user
+    else
+        echo pip
+    fi
+}
+
+# Comando de actualización para cada método.
+_kick_upgrade_cmd() {
+    case "$1" in
+        standalone)   echo "yt-dlp -U" ;;
+        pipx)         echo "pipx upgrade yt-dlp" ;;
+        pip-venv|pip) echo "python3 -m pip install --upgrade 'yt-dlp[default]'" ;;
+        pip-user)     echo "python3 -m pip install --user --upgrade 'yt-dlp[default]'" ;;
+        apt)          echo "sudo apt update && sudo apt install --only-upgrade yt-dlp" ;;
+        pacman)       echo "sudo pacman -S yt-dlp" ;;
+        dnf)          echo "sudo dnf upgrade yt-dlp" ;;
+        snap)         echo "sudo snap refresh yt-dlp" ;;
+        brew)         echo "brew upgrade yt-dlp" ;;
+    esac
+}
+
+# Comando de instalación para cada método.
+_kick_install_cmd() {
+    case "$1" in
+        standalone) echo "mkdir -p \"\$HOME/.local/bin\" && curl -fL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o \"\$HOME/.local/bin/yt-dlp\" && chmod a+rx \"\$HOME/.local/bin/yt-dlp\"" ;;
+        pipx)       echo "pipx install 'yt-dlp[default]'" ;;
+        pip)        echo "python3 -m pip install --user 'yt-dlp[default]'" ;;
+        apt)        echo "sudo apt install yt-dlp" ;;
+        pacman)     echo "sudo pacman -S yt-dlp" ;;
+        dnf)        echo "sudo dnf install yt-dlp" ;;
+        snap)       echo "sudo snap install yt-dlp" ;;
+        brew)       echo "brew install yt-dlp" ;;
+    esac
+}
+
+# ¿Está disponible la herramienta de ese método en este sistema?
+_kick_tool_available() {
+    case "$1" in
+        standalone) command -v curl    >/dev/null 2>&1 ;;
+        pipx)       command -v pipx    >/dev/null 2>&1 ;;
+        pip)        command -v python3 >/dev/null 2>&1 ;;
+        apt)        command -v apt-get >/dev/null 2>&1 ;;
+        pacman)     command -v pacman  >/dev/null 2>&1 ;;
+        dnf)        command -v dnf     >/dev/null 2>&1 ;;
+        snap)       command -v snap    >/dev/null 2>&1 ;;
+        brew)       command -v brew    >/dev/null 2>&1 ;;
+        *)          return 1 ;;
+    esac
+}
+
+# Nombre legible del método.
+_kick_method_label() {
+    case "$1" in
+        standalone) echo "binario oficial" ;;
+        pipx)       echo "pipx" ;;
+        pip-venv)   echo "pip (entorno virtual)" ;;
+        pip-user)   echo "pip (usuario)" ;;
+        pip)        echo "pip" ;;
+        apt)        echo "apt" ;;
+        pacman)     echo "pacman" ;;
+        dnf)        echo "dnf/rpm" ;;
+        snap)       echo "snap" ;;
+        brew)       echo "Homebrew" ;;
+    esac
+}
+
+# Muestra cómo instalar yt-dlp (solo informa, no instala ni pregunta nada).
+_kick_show_install_info() {
+    echo "[AVISO] yt-dlp no está instalado y mpv lo necesita para abrir Kick."
+    echo "Métodos de instalación disponibles en tu sistema:"
+    local m found=0
+    for m in standalone pipx pip apt pacman dnf snap brew; do
+        if _kick_tool_available "$m"; then
+            printf '  - %-15s %s\n' "$(_kick_method_label "$m")" "$(_kick_install_cmd "$m")"
+            found=1
+        fi
+    done
+    [[ $found -eq 0 ]] && echo "  - Consulta https://github.com/yt-dlp/yt-dlp/wiki/Installation"
+    echo "Recomendado: binario oficial (se actualiza solo con 'yt-dlp -U') o pipx."
+    echo "Los paquetes de apt/dnf/snap suelen ir muy por detrás y yt-dlp necesita estar al día."
+    echo
+}
+
+# Comprueba instalación/actualización.
+# Retorna: 0 = continuar, 2 = el usuario eligió salir, 3 = no instalado, otro = error.
+_kick_check_update() {
+    local method
+    method=$(_kick_ytdlp_method)
+
+    # No instalado: solo informar, sin menú.
+    if [[ "$method" == "none" ]]; then
+        _kick_show_install_info
+        return 3
+    fi
+
+    local cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/kick-ytdlp-lastcheck"
+    local now last
+    now=$(date +%s)
+    last=$(cat "$cache_file" 2>/dev/null || echo 0)
+
+    # Si se comprobó hace menos de 6 horas, no volver a consultar
+    if (( now - last < 21600 )); then
+        return 0
+    fi
+
+    local current latest
+    current=$(yt-dlp --version 2>/dev/null)
+    latest=$(curl -fsS --max-time 3 https://pypi.org/pypi/yt-dlp/json 2>/dev/null \
+        | python3 -c 'import sys,json; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null)
+
+    # Sin conexión o consulta fallida: seguir sin molestar
+    [[ -z "$current" || -z "$latest" ]] && return 0
+
+    if [[ "$current" != "$latest" ]] && \
+       [[ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | head -n1)" == "$current" ]]; then
+
+        local default_cmd
+        default_cmd=$(_kick_upgrade_cmd "$method")
+
+        echo "Hay una actualización de yt-dlp: $current -> $latest"
+        echo
+        echo "Método detectado (por defecto): $(_kick_method_label "$method")"
+        echo "  $default_cmd"
+        case "$method" in
+            apt|pacman|dnf|snap|brew)
+                echo "  (Nota: los repositorios del sistema pueden ir por detrás de PyPI.)"
+                ;;
+        esac
+
+        echo
+        echo "Otros métodos (son instalaciones separadas; evita mezclar métodos):"
+        local m skip alt_found=0
+        for m in standalone pipx pip apt pacman dnf snap brew; do
+            # Saltar el método actual (pip, pip-user y pip-venv cuentan como "pip")
+            skip=0
+            case "$method" in
+                pip-venv|pip-user|pip) [[ "$m" == "pip" ]] && skip=1 ;;
+                *) [[ "$m" == "$method" ]] && skip=1 ;;
+            esac
+            [[ $skip -eq 1 ]] && continue
+            _kick_tool_available "$m" || continue
+
+            printf '  - %-15s %s\n' "$(_kick_method_label "$m")" "$(_kick_install_cmd "$m")"
+            alt_found=1
+        done
+        [[ $alt_found -eq 0 ]] && echo "  (ninguno)"
+
+        echo
+        echo "¿Quieres actualizar con el método por defecto?"
+        echo "  y) Aceptar"
+        echo "  s) Salir"
+
+        local choice
+        while true; do
+            read -r -n1 -p "> " choice
+            echo
+            case "${choice,,}" in
+                y)
+                    eval "$default_cmd"
+                    local rc=$?
+                    hash -r
+                    if [[ $rc -ne 0 ]]; then
+                        echo "Error al actualizar yt-dlp." >&2
+                        return 1
+                    fi
+                    break
+                    ;;
+                s)
+                    return 2
+                    ;;
+                *)
+                    echo "Opción no válida. Pulsa 'y' o 's'."
+                    ;;
+            esac
+        done
+    fi
+
+    mkdir -p "$(dirname "$cache_file")"
+    echo "$now" > "$cache_file"
+    return 0
+}
+
 kick() {
     local profile="kick"
     local target=""
@@ -88,10 +305,240 @@ kick() {
         target="https://kick.com/${target#/}"
     fi
 
+    if ! command -v mpv >/dev/null 2>&1; then
+        echo "[ERROR] mpv no está instalado. Instálalo con tu gestor de paquetes (ej. 'sudo apt install mpv')." >&2
+        return 1
+    fi
+
+    # Comprobar instalación/actualización (el menú solo aparece si hay una actualización)
+    _kick_check_update
+    local up_rc=$?
+    case "$up_rc" in
+        0) ;;
+        2) return 0 ;;   # el usuario eligió "s" (salir)
+        3) return 1 ;;   # yt-dlp no instalado: sin él no se puede abrir Kick
+        *) return "$up_rc" ;;
+    esac
+
     mpv --profile="$profile" "$target"
 }
+# <<< mpv-kick-setup <<<
 
 # >>> mpv-twitch-setup >>>
+# twitch: abre un canal de Twitch con streamlink + mpv.
+# Uso: twitch [-r|--realtime] [-q|--quality <calidad>] <canal|url>
+# Requisitos: bash 4+, mpv, streamlink (opcional: yt-dlp como respaldo), curl, python3.
+# Instalación: pega este bloque en tu ~/.bashrc, o guárdalo como twitch.sh
+# y añade a tu ~/.bashrc:  source "$HOME/ruta/a/twitch.sh"
+
+# Detecta cómo está instalado streamlink.
+# Imprime: none | pipx | pip-venv | pip-user | pip | apt | pacman | dnf | snap | brew
+_twitch_sl_method() {
+    local bin real
+    bin=$(command -v streamlink 2>/dev/null) || { echo none; return; }
+    real=$(readlink -f "$bin" 2>/dev/null || echo "$bin")
+
+    case "$real" in
+        */pipx/venvs/*)                       echo pipx; return ;;
+        /snap/*|/var/lib/snapd/*)             echo snap; return ;;
+        */Cellar/*|*/linuxbrew/*|*/homebrew/*) echo brew; return ;;
+    esac
+
+    if command -v dpkg >/dev/null 2>&1 && dpkg -S "$real" >/dev/null 2>&1; then
+        echo apt
+    elif command -v pacman >/dev/null 2>&1 && pacman -Qo "$real" >/dev/null 2>&1; then
+        echo pacman
+    elif command -v rpm >/dev/null 2>&1 && rpm -qf "$real" >/dev/null 2>&1; then
+        echo dnf
+    elif [[ -n "${VIRTUAL_ENV:-}" && "$real" == "$VIRTUAL_ENV"/* ]]; then
+        echo pip-venv
+    elif [[ "$real" == "$HOME"/.local/* ]]; then
+        echo pip-user
+    else
+        echo pip
+    fi
+}
+
+# Comando de actualización para cada método.
+_twitch_upgrade_cmd() {
+    case "$1" in
+        pipx)         echo "pipx upgrade streamlink" ;;
+        pip-venv|pip) echo "python3 -m pip install --upgrade streamlink" ;;
+        pip-user)     echo "python3 -m pip install --user --upgrade streamlink" ;;
+        apt)          echo "sudo apt update && sudo apt install --only-upgrade streamlink" ;;
+        pacman)       echo "sudo pacman -S streamlink" ;;
+        dnf)          echo "sudo dnf upgrade streamlink" ;;
+        snap)         echo "sudo snap refresh streamlink" ;;
+        brew)         echo "brew upgrade streamlink" ;;
+    esac
+}
+
+# Comando de instalación para cada método.
+_twitch_install_cmd() {
+    case "$1" in
+        pipx)   echo "pipx install streamlink" ;;
+        pip)    echo "python3 -m pip install --user streamlink" ;;
+        apt)    echo "sudo apt install streamlink" ;;
+        pacman) echo "sudo pacman -S streamlink" ;;
+        dnf)    echo "sudo dnf install streamlink" ;;
+        snap)   echo "sudo snap install streamlink" ;;
+        brew)   echo "brew install streamlink" ;;
+    esac
+}
+
+# ¿Está disponible la herramienta de ese método en este sistema?
+_twitch_tool_available() {
+    case "$1" in
+        pipx)   command -v pipx    >/dev/null 2>&1 ;;
+        pip)    command -v python3 >/dev/null 2>&1 ;;
+        apt)    command -v apt-get >/dev/null 2>&1 ;;
+        pacman) command -v pacman  >/dev/null 2>&1 ;;
+        dnf)    command -v dnf     >/dev/null 2>&1 ;;
+        snap)   command -v snap    >/dev/null 2>&1 ;;
+        brew)   command -v brew    >/dev/null 2>&1 ;;
+        *)      return 1 ;;
+    esac
+}
+
+# Nombre legible del método.
+_twitch_method_label() {
+    case "$1" in
+        pipx)     echo "pipx" ;;
+        pip-venv) echo "pip (entorno virtual)" ;;
+        pip-user) echo "pip (usuario)" ;;
+        pip)      echo "pip" ;;
+        apt)      echo "apt" ;;
+        pacman)   echo "pacman" ;;
+        dnf)      echo "dnf/rpm" ;;
+        snap)     echo "snap" ;;
+        brew)     echo "Homebrew" ;;
+    esac
+}
+
+# Muestra cómo instalar streamlink (solo informa, no instala ni pregunta nada).
+_twitch_show_install_info() {
+    echo "[AVISO] streamlink no está instalado."
+    echo "Métodos de instalación disponibles en tu sistema:"
+    local m found=0
+    for m in pipx pip apt pacman dnf snap brew; do
+        if _twitch_tool_available "$m"; then
+            printf '  - %-8s %s\n' "$(_twitch_method_label "$m")" "$(_twitch_install_cmd "$m")"
+            found=1
+        fi
+    done
+    if ! _twitch_tool_available pipx; then
+        echo "  - pipx (recomendado) no está instalado: https://pipx.pypa.io"
+    fi
+    [[ $found -eq 0 ]] && echo "  - Consulta https://streamlink.github.io/install.html"
+    echo "Recomendado: pipx, porque aísla streamlink y evita conflictos de dependencias."
+    echo
+}
+
+# Comprueba actualizaciones.
+# Retorna: 0 = continuar, 2 = el usuario eligió salir, otro = error.
+_twitch_check_update() {
+    local method
+    method=$(_twitch_sl_method)
+
+    # No instalado: solo informar, sin menú.
+    if [[ "$method" == "none" ]]; then
+        _twitch_show_install_info
+        return 0
+    fi
+
+    local cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/twitch-streamlink-lastcheck"
+    local now last
+    now=$(date +%s)
+    last=$(cat "$cache_file" 2>/dev/null || echo 0)
+
+    # Si se comprobó hace menos de 6 horas, no volver a consultar
+    if (( now - last < 21600 )); then
+        return 0
+    fi
+
+    local current latest
+    current=$(streamlink --version 2>/dev/null | awk '{print $2}')
+    latest=$(curl -fsS --max-time 3 https://pypi.org/pypi/streamlink/json 2>/dev/null \
+        | python3 -c 'import sys,json; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null)
+
+    # Sin conexión o consulta fallida: seguir sin molestar
+    [[ -z "$current" || -z "$latest" ]] && return 0
+
+    if [[ "$current" != "$latest" ]] && \
+       [[ "$(printf '%s\n%s\n' "$current" "$latest" | sort -V | head -n1)" == "$current" ]]; then
+
+        local default_cmd
+        default_cmd=$(_twitch_upgrade_cmd "$method")
+
+        echo "Hay una actualización de streamlink: $current -> $latest"
+        echo
+        echo "Método detectado (por defecto): $(_twitch_method_label "$method")"
+        echo "  $default_cmd"
+        case "$method" in
+            apt|pacman|dnf|snap|brew)
+                echo "  (Nota: los repositorios del sistema pueden ir por detrás de PyPI.)"
+                ;;
+        esac
+
+        echo
+        echo "Otros métodos disponibles (instalan una copia separada; evita mezclar métodos):"
+        local m skip alt_found=0
+        for m in pipx pip apt pacman dnf snap brew; do
+            # Saltar el método actual (pip, pip-user y pip-venv cuentan como "pip")
+            skip=0
+            case "$method" in
+                pip-venv|pip-user|pip) [[ "$m" == "pip" ]] && skip=1 ;;
+                *) [[ "$m" == "$method" ]] && skip=1 ;;
+            esac
+            [[ $skip -eq 1 ]] && continue
+            _twitch_tool_available "$m" || continue
+
+            if [[ "$m" == "pip" ]]; then
+                printf '  - %-8s %s\n' "pip" "$(_twitch_upgrade_cmd pip-user)"
+            elif [[ "$m" == "pipx" ]]; then
+                printf '  - %-8s %s\n' "pipx" "$(_twitch_install_cmd pipx)"
+            else
+                printf '  - %-8s %s\n' "$(_twitch_method_label "$m")" "$(_twitch_upgrade_cmd "$m")"
+            fi
+            alt_found=1
+        done
+        [[ $alt_found -eq 0 ]] && echo "  (ninguno)"
+
+        echo
+        echo "¿Quieres actualizar con el método por defecto?"
+        echo "  y) Aceptar"
+        echo "  s) Salir"
+
+        local choice
+        while true; do
+            read -r -n1 -p "> " choice
+            echo
+            case "${choice,,}" in
+                y)
+                    eval "$default_cmd"
+                    local rc=$?
+                    hash -r
+                    if [[ $rc -ne 0 ]]; then
+                        echo "Error al actualizar streamlink." >&2
+                        return 1
+                    fi
+                    break
+                    ;;
+                s)
+                    return 2
+                    ;;
+                *)
+                    echo "Opción no válida. Pulsa 'y' o 's'."
+                    ;;
+            esac
+        done
+    fi
+
+    mkdir -p "$(dirname "$cache_file")"
+    echo "$now" > "$cache_file"
+    return 0
+}
+
 twitch() {
     local profile="twitch"
     local realtime=0
@@ -134,6 +581,15 @@ twitch() {
         target="https://www.twitch.tv/${target#/}"
     fi
 
+    # Comprobar instalación/actualización (el menú solo aparece si hay una actualización)
+    _twitch_check_update
+    local up_rc=$?
+    if [[ $up_rc -eq 2 ]]; then
+        return 0      # el usuario eligió "s" (salir)
+    elif [[ $up_rc -ne 0 ]]; then
+        return $up_rc
+    fi
+
     if command -v streamlink >/dev/null 2>&1; then
         local sl_args=(
             --twitch-low-latency
@@ -149,11 +605,13 @@ twitch() {
         fi
         streamlink "${sl_args[@]}" "$target" "$quality"
     else
-        echo "[AVISO] 'streamlink' no encontrado; usando yt-dlp (mayor latencia)." >&2
+        echo "Usando yt-dlp como respaldo (mayor latencia)." >&2
         mpv --profile=twitch-ytdl "$target"
     fi
 }
+# <<< mpv-twitch-setup <<<
 
+# >>> Registrar >>>
 dotfiles() {
     local mgr="$HOME/Git/dotfiles/Core/dotfiles-manager.sh"
     if [[ ! -x "$mgr" ]]; then
@@ -162,6 +620,7 @@ dotfiles() {
     fi
     "$mgr" "$@"
 }
+# >>> Registrar >>>
 
 # === Obsidian y Gestor de Vault ===
 obsidian() {
@@ -190,3 +649,4 @@ nota() {
     fi
     python3 "$script" "$@"
 }
+# === Obsidian y Gestor de Vault ===
