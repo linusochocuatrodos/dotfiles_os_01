@@ -31,9 +31,31 @@ alias rec3='bash $HOME/Documents/directos/remover.sh'
 alias deff='bash $HOME/Documents/audio/codigo/demuc_ffmpeg.sh'
 alias rees='bash $HOME/Documents/imagen/codigo/reescalar.sh'
 alias tikt='bash $HOME/Documents/youtube_tiktok/codigo/auto_manual_edicion/procesar_live.sh'
-alias cdvault='cd "$HOME/Documents/obsidian_nobara/nobara"'
+alias cdva='cd "$HOME/Documents/obsidian_nobara/nobara"'
 
 # FUNCIONES
+
+cuerpo() {
+  {
+    echo "# Directory Report"
+    echo "# $(date '+%Y-%m-%d %H:%M') | $(pwd | sed "s|$HOME|~|")"
+    echo ""
+    echo "## Structure"
+    find . -printf "%M %8s %p\n" | sort
+    echo ""
+    echo "## Contents"
+    find . -type f -exec sh -c '
+      f="$1"
+      if file -b --mime-type "$f" | grep -q "^text/"; then
+        echo "### $f"
+        echo "\`\`\`"
+        cat "$f"
+        echo "\`\`\`"
+        echo ""
+      fi
+    ' _ {} \;
+  } > resu.txt && echo "→ resu.txt"
+}
 
 # >>> momentos-kick >>>
 function rec0() {
