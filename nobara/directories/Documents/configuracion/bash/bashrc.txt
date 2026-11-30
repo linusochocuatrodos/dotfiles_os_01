@@ -32,30 +32,96 @@ alias deff='bash $HOME/Documents/audio/codigo/demuc_ffmpeg.sh'
 alias rees='bash $HOME/Documents/imagen/codigo/reescalar.sh'
 alias tikt='bash $HOME/Documents/youtube_tiktok/codigo/auto_manual_edicion/procesar_live.sh'
 alias cdva='cd "$HOME/Documents/obsidian_nobara/nobara"'
+alias magi='magick 1a.avif 1b.avif +append mini_1a.avif'
+alias conv='convert mini_1a.avif -resize 1280x720^ -gravity center -extent 1280x720 miniatura_1a.avif'
+
 
 # FUNCIONES
 
+extension() {
+    find manifest.json package.json build.mjs src -type f | sort | while read -r f; do
+        echo -e "\n===== $f ====="
+        cat "$f"
+    done > resultado.txt
+}
+
+
+# >>> convector >>>
+miniatura() {
+    local img1="${1:-}"
+    local img2="${2:-}"
+    local out="${3:-miniatura_1a.png}"
+
+    # Asegura que la salida siempre termine en .png
+    [[ "${out,,}" != *.png ]] && out="${out%.*}.png"
+
+    # Si no se pasan argumentos, busca 1a y 1b en .avif o .png
+    if [[ -z "$img1" ]]; then
+        for ext in avif png; do
+            [[ -f "1a.$ext" ]] && img1="1a.$ext" && break
+        done
+    fi
+
+    if [[ -z "$img2" ]]; then
+        for ext in avif png; do
+            [[ -f "1b.$ext" ]] && img2="1b.$ext" && break
+        done
+    fi
+
+    if [[ ! -f "$img1" || ! -f "$img2" ]]; then
+        echo "Error: no se encontraron las imágenes ($img1 / $img2)."
+        echo "Uso: miniatura [imagen1 imagen2 [salida.png]]"
+        return 1
+    fi
+
+    local tmp1="" tmp2=""
+    local in1="$img1" in2="$img2"
+
+    # Si magick no tiene delegado AVIF, decodifica los .avif temporalmente con ffmpeg
+    if ! magick -list format 2>/dev/null | grep -qiE '^\s*AVIF\*?\s+([A-Z0-9]+\s+)?r'; then
+        if [[ "${img1,,}" == *.avif ]]; then
+            tmp1=$(mktemp /tmp/miniatura_1_XXXXXX.png)
+            ffmpeg -y -loglevel error -i "$img1" "$tmp1" || { rm -f "$tmp1"; return 1; }
+            in1="$tmp1"
+        fi
+        if [[ "${img2,,}" == *.avif ]]; then
+            tmp2=$(mktemp /tmp/miniatura_2_XXXXXX.png)
+            ffmpeg -y -loglevel error -i "$img2" "$tmp2" || { rm -f "$tmp1" "$tmp2"; return 1; }
+            in2="$tmp2"
+        fi
+    fi
+
+    magick "$in1" "$in2" +append -resize 1280x720^ -gravity center -extent 1280x720 "$out"
+    local status=$?
+
+    rm -f "$tmp1" "$tmp2"
+    return $status
+}
+# >>> convector >>>
+
+# >>> estructura >>>
 cuerpo() {
   {
     echo "# Directory Report"
     echo "# $(date '+%Y-%m-%d %H:%M') | $(pwd | sed "s|$HOME|~|")"
     echo ""
     echo "## Structure"
-    find . -printf "%M %8s %p\n" | sort
+    find . -path ./node_modules -prune -o -path ./dist -prune -o -path ./.git -prune -o -name resu.txt -prune -o -printf "%M %8s %p\n" | sort
     echo ""
     echo "## Contents"
-    find . -type f -exec sh -c '
-      f="$1"
-      if file -b --mime-type "$f" | grep -q "^text/"; then
+    find . \( -path ./node_modules -o -path ./dist -o -path ./.git \) -prune -o \
+      -type f ! -name "resu.txt" ! -name "package-lock.json" \
+      \( -name "*.js" -o -name "*.mjs" -o -name "*.css" -o -name "*.html" -o -name "*.json" -o -name "*.md" \) \
+      -print | sort | while IFS= read -r f; do
         echo "### $f"
-        echo "\`\`\`"
+        echo '```'
         cat "$f"
-        echo "\`\`\`"
+        echo '```'
         echo ""
-      fi
-    ' _ {} \;
-  } > resu.txt && echo "→ resu.txt"
+      done
+  } > resu.txt && echo "→ resu.txt ($(du -h resu.txt | cut -f1))"
 }
+# >>> estructura >>>
 
 # >>> momentos-kick >>>
 function rec0() {
@@ -661,7 +727,7 @@ obsidian() {
 }
 
 nota() {
-    local script="$HOME/Documents/obsidian_nobara/nobara/crear_nota.py"
+    local script="$HOME/Documents/n_obsidian_nobara/nobara/crear_nota.py"
     if [[ -f "./crear_nota.py" ]]; then
         script="./crear_nota.py"
     fi
